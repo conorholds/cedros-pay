@@ -275,7 +275,7 @@ impl WsConfirmationService {
             for (id, (sig, _, _)) in &pending_subscriptions {
                 let subscribe_msg = Self::create_subscribe_message(*id, sig, &config.commitment);
                 if let Ok(msg) = serde_json::to_string(&subscribe_msg) {
-                    let _ = ws_write.send(Message::Text(msg)).await;
+                    let _ = ws_write.send(Message::Text(msg.into())).await;
                 }
             }
 
@@ -348,7 +348,7 @@ impl WsConfirmationService {
                                     (pending.signature, pending.response_tx, Instant::now()),
                                 );
 
-                                if ws_write.send(Message::Text(msg)).await.is_err() {
+                                if ws_write.send(Message::Text(msg.into())).await.is_err() {
                                     // Remove the subscription we just added and notify failure
                                     if let Some((_, tx, _)) = pending_subscriptions.remove(&subscription_id) {
                                         let _ = tx.send(ConfirmationResult::Failed {
@@ -568,6 +568,26 @@ mod tests {
         let msg = WsConfirmationService::create_subscribe_message(1, &sig, "confirmed");
         assert_eq!(msg.method, "signatureSubscribe");
         assert_eq!(msg.id, 1);
+    }
+
+    #[test]
+    fn subscribe_text_frame_preserves_wire_json_and_commitment() {
+        let signature = Signature::default();
+        let request = WsConfirmationService::create_subscribe_message(7, &signature, "finalized");
+        let encoded = serde_json::to_string(&request).unwrap();
+        let Message::Text(frame) = Message::Text(encoded.clone().into()) else {
+            panic!("expected a text frame");
+        };
+        assert_eq!(frame.as_str(), encoded);
+        let decoded: serde_json::Value = serde_json::from_str(frame.as_str()).unwrap();
+        assert_eq!(decoded["method"], "signatureSubscribe");
+        assert_eq!(decoded["id"], 7);
+        assert_eq!(decoded["params"][0], signature.to_string());
+        assert_eq!(decoded["params"][1]["commitment"], "finalized");
+        assert_eq!(
+            WsConfirmConfig::from_rpc_url("https://example.invalid/rpc").ws_url,
+            "wss://example.invalid/rpc"
+        );
     }
 
     #[tokio::test]

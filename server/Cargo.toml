@@ -2,7 +2,7 @@
 name = "cedros-pay"
 version = "1.1.24"
 edition = "2021"
-rust-version = "1.80"
+rust-version = "1.91.1"
 description = "Cedros Pay - Payment processing library and server"
 license = "MIT OR Apache-2.0"
 
@@ -41,8 +41,10 @@ http-body-util = "0.1"
 indexmap = "2"
 openssl = { version = "0.10", features = ["vendored"] }
 parking_lot = "0.12"
+pem = "3"
+ring = "=0.17.14"
 serde_with = "3"
-prometheus = "0.13"
+prometheus = "0.14"
 rand = "0.8"
 regex = "1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "gzip", "stream", "rustls-tls"] }
@@ -59,7 +61,7 @@ spl-token = "6"
 sqlx = { version = "0.8", features = ["runtime-tokio-rustls", "postgres", "chrono", "uuid", "json", "migrate"] }
 thiserror = "1"
 tokio = { version = "1", features = ["full"] }
-tokio-tungstenite = { version = "0.21", features = ["rustls-tls-native-roots"] }
+tokio-tungstenite = { version = "0.28", features = ["rustls-tls-native-roots"] }
 tower = { version = "0.5", features = ["util", "timeout", "limit"] }
 tower-http = { version = "0.6", features = ["cors", "trace", "request-id", "timeout", "limit"] }
 tracing = "0.1"
@@ -67,8 +69,8 @@ tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter", "json"]
 url = "2"
 uuid = { version = "1", features = ["v4", "serde"] }
 zeroize = { version = "1", features = ["derive"] }
-zip = { version = "2", default-features = false, features = ["deflate"] }
-lru = "0.12"
+zip = { version = "9.0.5", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+lru = "0.16.3"
 
 [dev-dependencies]
 tempfile = "3.23.0"
