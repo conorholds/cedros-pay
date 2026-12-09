@@ -25,6 +25,8 @@ use sha2::{Digest, Sha256};
 use tokio::time::timeout;
 use uuid::Uuid;
 
+mod private_assertions;
+
 use crate::config::Config;
 use crate::constants::PAYMENT_CALLBACK_TIMEOUT;
 use crate::errors::ErrorCode;
@@ -373,20 +375,11 @@ impl HttpGooglePlayVerifier {
             iat: now,
         };
 
-        let assertion = jsonwebtoken::encode(
+        let assertion = private_assertions::google_rs256_assertion(
             &Header::new(Algorithm::RS256),
             &claims,
-            &EncodingKey::from_rsa_pem(config.native_store.google.private_key.as_bytes()).map_err(
-                |e| {
-                    ServiceError::Internal(format!(
-                        "invalid Google service account private key: {e}"
-                    ))
-                },
-            )?,
-        )
-        .map_err(|e| {
-            ServiceError::Internal(format!("failed to sign Google service account JWT: {e}"))
-        })?;
+            config.native_store.google.private_key.as_bytes(),
+        )?;
 
         let response = self
             .client

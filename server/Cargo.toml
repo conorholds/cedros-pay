@@ -41,6 +41,8 @@ http-body-util = "0.1"
 indexmap = "2"
 openssl = { version = "0.10", features = ["vendored"] }
 parking_lot = "0.12"
+pem = "3"
+ring = "=0.17.14"
 serde_with = "3"
 prometheus = "0.14"
 rand = "0.8"
