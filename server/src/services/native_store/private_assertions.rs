@@ -138,7 +138,7 @@ fn es256_der_to_jose(der: &[u8]) -> ServiceResult<[u8; 64]> {
     let mut raw = [0; 64];
     for (component, output) in [signature.r(), signature.s()]
         .into_iter()
-        .zip(raw.chunks_exact_mut(32))
+        .zip(raw.as_chunks_mut::<32>().0)
     {
         if component.is_negative() || component.num_bits() == 0 || component.num_bits() > 256 {
             return Err(invalid());
