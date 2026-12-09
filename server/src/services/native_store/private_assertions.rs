@@ -357,14 +357,10 @@ mod tests {
         assert_eq!(raw[31], 1);
         assert_eq!(&raw[32..63], &[0; 31]);
         assert_eq!(raw[63], 128);
-        for mut r in [
+        for r in [
             BigNum::from_u32(0).unwrap(),
             BigNum::from_hex_str(&format!("1{}", "0".repeat(64))).unwrap(),
-            BigNum::from_u32(1).unwrap(),
         ] {
-            if r.num_bits() == 1 {
-                r.set_negative(true);
-            }
             for (r, s) in [
                 (r.to_owned().unwrap(), BigNum::from_u32(1).unwrap()),
                 (BigNum::from_u32(1).unwrap(), r),
@@ -375,6 +371,14 @@ mod tests {
                     .unwrap();
                 assert!(es256_der_to_jose(&der).is_err());
             }
+        }
+        // OpenSSL deliberately refuses to serialize negative ECDSA components.
+        // Supply their explicit DER encodings to the production refusal path.
+        for negative in [
+            [0x30, 0x06, 0x02, 0x01, 0xff, 0x02, 0x01, 0x01],
+            [0x30, 0x06, 0x02, 0x01, 0x01, 0x02, 0x01, 0xff],
+        ] {
+            assert!(es256_der_to_jose(&negative).is_err());
         }
         let mut trailing = der;
         trailing.push(0);
