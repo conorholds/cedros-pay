@@ -8,9 +8,9 @@ use base64::{
     Engine,
 };
 use chrono::{DateTime, TimeZone, Utc};
-use jsonwebtoken::{
-    decode, decode_header, Algorithm, DecodingKey, EncodingKey, Header, Validation,
-};
+#[cfg(test)]
+use jsonwebtoken::EncodingKey;
+use jsonwebtoken::{decode, decode_header, Algorithm, DecodingKey, Header, Validation};
 use openssl::{
     bn::BigNum,
     ecdsa::EcdsaSig,
@@ -2905,13 +2905,11 @@ fn build_apple_auth_token(config: &Config) -> ServiceResult<String> {
     let mut header = Header::new(Algorithm::ES256);
     header.kid = Some(config.native_store.apple.key_id.clone());
 
-    jsonwebtoken::encode(
+    private_assertions::apple_es256_assertion(
         &header,
         &claims,
-        &EncodingKey::from_ec_pem(config.native_store.apple.private_key.as_bytes())
-            .map_err(|e| ServiceError::Internal(format!("invalid Apple private key: {e}")))?,
+        config.native_store.apple.private_key.as_bytes(),
     )
-    .map_err(|e| ServiceError::Internal(format!("failed to sign Apple auth token: {e}")))
 }
 
 fn unauthorized_service_error(message: impl Into<String>) -> ServiceError {
@@ -3555,6 +3553,39 @@ mod tests {
         config.native_store.google.push_audience =
             "https://pay.cedros.dev/paywall/v1/native-store/google/notifications".into();
         Arc::new(config)
+    }
+
+    #[test]
+    fn apple_auth_token_preserves_key_id_bundle_issuer_audience_and_lifetime() {
+        let key = PKey::from_ec_key(
+            EcKey::generate(&EcGroup::from_curve_name(Nid::X9_62_PRIME256V1).unwrap()).unwrap(),
+        )
+        .unwrap();
+        let mut config = Config::default();
+        config.native_store.apple.private_key =
+            String::from_utf8(key.private_key_to_pem_pkcs8().unwrap()).unwrap();
+        config.native_store.apple.key_id = "synthetic-key-id".into();
+        config.native_store.apple.issuer_id = "synthetic-issuer".into();
+        config.native_store.apple.bundle_id = "invalid.example.fixture".into();
+        let before = Utc::now().timestamp();
+        let token = build_apple_auth_token(&config).unwrap();
+        let after = Utc::now().timestamp();
+        let public = DecodingKey::from_ec_pem(&key.public_key_to_pem().unwrap()).unwrap();
+        let mut validation = Validation::new(Algorithm::ES256);
+        validation.set_issuer(&["synthetic-issuer"]);
+        validation.set_audience(&["appstoreconnect-v1"]);
+        let decoded = decode::<serde_json::Value>(&token, &public, &validation).unwrap();
+        assert_eq!(decoded.header.kid.as_deref(), Some("synthetic-key-id"));
+        assert_eq!(decoded.header.alg, Algorithm::ES256);
+        let iat = decoded.claims["iat"].as_i64().unwrap();
+        assert!((before..=after).contains(&iat));
+        assert_eq!(
+            decoded.claims,
+            serde_json::json!({
+                "iss": "synthetic-issuer", "iat": iat, "exp": iat + 3600,
+                "aud": "appstoreconnect-v1", "bid": "invalid.example.fixture",
+            })
+        );
     }
 
     fn native_store_product() -> Product {
