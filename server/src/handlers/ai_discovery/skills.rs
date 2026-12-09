@@ -285,3 +285,39 @@ pub async fn skills_zip() -> impl IntoResponse {
         zip_bytes,
     )
 }
+
+#[cfg(test)]
+mod archive_compatibility_tests {
+    use super::*;
+    use std::io::{Cursor, Read};
+
+    #[test]
+    fn skills_archive_retains_paths_text_and_deflate_format() {
+        let mut archive = zip::ZipArchive::new(Cursor::new(build_skills_zip())).unwrap();
+        let expected_skills: Vec<_> = get_skills()
+            .into_iter()
+            .filter_map(|skill| get_skill_content(&skill.id).map(|content| (skill.id, content)))
+            .collect();
+        assert_eq!(archive.len(), expected_skills.len() + 1);
+        let mut readme = String::new();
+        archive
+            .by_name("README.md")
+            .unwrap()
+            .read_to_string(&mut readme)
+            .unwrap();
+        assert!(readme.starts_with(&format!("# {} Skills Bundle", SERVICE_NAME)));
+        for (id, expected) in expected_skills {
+            let mut file = archive.by_name(&format!("{id}/SKILL.md")).unwrap();
+            assert_eq!(file.compression(), zip::CompressionMethod::Deflated);
+            assert!(file.enclosed_name().is_some());
+            let mut actual = String::new();
+            file.read_to_string(&mut actual).unwrap();
+            assert_eq!(actual, expected);
+        }
+    }
+
+    #[test]
+    fn incomplete_archives_are_rejected() {
+        assert!(zip::ZipArchive::new(Cursor::new(b"PK\x03\x04")).is_err());
+    }
+}

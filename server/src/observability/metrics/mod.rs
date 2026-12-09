@@ -62,4 +62,13 @@ mod tests {
         assert!(!first.is_empty());
         assert!(!second.is_empty());
     }
+
+    #[test]
+    fn metrics_preserve_prometheus_text_names_and_types() {
+        let text = Metrics::gather();
+        assert!(text.contains("# TYPE http_requests_in_flight gauge\n"));
+        assert!(text
+            .lines()
+            .any(|line| line.starts_with("http_requests_in_flight ")));
+    }
 }
