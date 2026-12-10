@@ -190,8 +190,17 @@ mod tests {
             .await
             .unwrap();
         let original = sample_subscription(None);
-        let original_bytes = serde_json::to_value(&original).unwrap();
         store.save_subscription(original).await.unwrap();
+        // Compare the actual stored original, including PostgreSQL timestamp
+        // precision, rather than the higher-precision in-memory seed.
+        let original_bytes = serde_json::to_value(
+            store
+                .get_subscription("tenant", "original-sub")
+                .await
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
         assert!(matches!(
             store
                 .get_user_subscription_linkage("tenant", &user.to_string())
