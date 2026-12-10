@@ -58,8 +58,8 @@ mod tests {
         config::{Config, SchemaMapping},
         models::PaymentMethod,
         storage::{
-            user_subscriptions::sample_subscription, CacheConfig, CachedStore, InMemoryStore,
-            LegacyLinkImport, PostgresStore,
+            sample_subscription, CacheConfig, CachedStore, InMemoryStore, LegacyLinkImport,
+            PostgresStore,
         },
         webhooks::NoopNotifier,
     };

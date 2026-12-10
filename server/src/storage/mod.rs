@@ -22,6 +22,8 @@ pub mod memory;
 pub mod postgres;
 mod user_subscriptions;
 
+#[cfg(test)]
+pub(crate) use user_subscriptions::sample_subscription;
 pub use user_subscriptions::{LegacyCustomerLink, LegacyLinkImport, UserSubscriptionLinkage};
 
 pub use cached::{CacheConfig, CachedStore, CachedStoreStats};
