@@ -117,6 +117,20 @@ mod tests {
             )
             .unwrap()
         );
+        let mut ordinary_update = store
+            .get_subscription("tenant", "original-sub")
+            .await
+            .unwrap()
+            .unwrap();
+        ordinary_update.status = crate::models::SubscriptionStatus::Cancelled;
+        store.save_subscription(ordinary_update).await.unwrap();
+        assert!(matches!(
+            service
+                .has_access_by_user_id("tenant", "user", "product")
+                .await
+                .unwrap(),
+            UserSubscriptionAccess::LinkedNoAccess
+        ));
     }
 
     #[tokio::test]
@@ -173,32 +187,55 @@ mod tests {
         );
         let mut conflict = sample_subscription(Some("other-user"));
         conflict.id = "conflicting-original".into();
-        store.save_subscription(conflict).await.unwrap();
+        assert!(matches!(
+            store.save_subscription(conflict).await,
+            Err(crate::storage::StorageError::Conflict)
+        ));
         assert!(matches!(
             service
                 .has_access_by_user_id("tenant", "user", "product")
                 .await
                 .unwrap(),
-            UserSubscriptionAccess::LinkageConflict
+            UserSubscriptionAccess::Granted(_)
         ));
         assert_eq!(
             store
                 .import_legacy_user_customer_link("tenant", "user", "cus_original")
                 .unwrap(),
-            LegacyLinkImport::Conflict
+            LegacyLinkImport::Unchanged
         );
-        // An otherwise canonical record cannot override a different legacy owner.
         assert!(matches!(
             service
                 .has_access_by_user_id("tenant", "other-user", "product")
                 .await
                 .unwrap(),
-            UserSubscriptionAccess::LinkageConflict
+            UserSubscriptionAccess::LinkageMissing
         ));
+        let mut remap = store
+            .get_subscription("tenant", "original-sub")
+            .await
+            .unwrap()
+            .unwrap();
+        remap.stripe_customer_id = Some("cus_reassigned".into());
+        assert!(matches!(
+            store.save_subscription(remap).await,
+            Err(crate::storage::StorageError::Conflict)
+        ));
+        assert_eq!(
+            bytes,
+            serde_json::to_value(
+                store
+                    .get_subscription("tenant", "original-sub")
+                    .await
+                    .unwrap()
+                    .unwrap()
+            )
+            .unwrap()
+        );
     }
 
     #[tokio::test]
-    async fn cache_observes_new_conflicts_without_reusing_a_grant() {
+    async fn cache_observes_status_changes_and_refuses_identity_conflicts() {
         let inner = Arc::new(InMemoryStore::new());
         let service = service(Arc::new(CachedStore::new(
             inner.clone(),
@@ -235,13 +272,31 @@ mod tests {
         let mut conflict = sample_subscription(Some("other-user"));
         conflict.id = "new-conflict".into();
         conflict.stripe_customer_id = Some("cus_linked".into());
-        inner.save_subscription(conflict).await.unwrap();
+        assert!(matches!(
+            inner.save_subscription(conflict).await,
+            Err(crate::storage::StorageError::Conflict)
+        ));
         assert!(matches!(
             service
                 .has_access_by_user_id("tenant", "user", "product")
                 .await
                 .unwrap(),
-            UserSubscriptionAccess::LinkageConflict
+            UserSubscriptionAccess::Granted(_)
+        ));
+        inner
+            .update_subscription_status(
+                "tenant",
+                "original-sub",
+                crate::models::SubscriptionStatus::Cancelled,
+            )
+            .await
+            .unwrap();
+        assert!(matches!(
+            service
+                .has_access_by_user_id("tenant", "user", "product")
+                .await
+                .unwrap(),
+            UserSubscriptionAccess::LinkedNoAccess
         ));
     }
 

@@ -8,6 +8,45 @@ fn db(error: sqlx::Error) -> StorageError {
     StorageError::internal("resolve canonical subscription identity", error)
 }
 
+pub(super) async fn lock_identities(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    tenant: &str,
+    users: &[String],
+    customers: &[String],
+) -> StorageResult<()> {
+    // READ COMMITTED gives the validation after a lock wait a fresh snapshot.
+    // Refuse a caller-supplied stale snapshot instead of importing stale proof.
+    let isolation: String = sqlx::query_scalar("SHOW transaction_isolation")
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(db)?;
+    if isolation != "read committed" {
+        return Err(StorageError::Validation(
+            "identity writes require read committed".into(),
+        ));
+    }
+    let keys: Vec<String> = users
+        .iter()
+        .map(|u| serde_json::json!(["pay-legacy-user", tenant, u]).to_string())
+        .chain(
+            customers
+                .iter()
+                .map(|c| serde_json::json!(["pay-legacy-customer", tenant, c]).to_string()),
+        )
+        .collect();
+    let hashes: Vec<i64> = sqlx::query_scalar(
+        "SELECT DISTINCT hashtextextended(value,0) AS hash FROM unnest($1::text[]) AS identity_key(value) ORDER BY hash"
+    ).bind(keys).fetch_all(&mut **tx).await.map_err(db)?;
+    for key in hashes {
+        sqlx::query("SELECT pg_advisory_xact_lock($1)")
+            .bind(key)
+            .execute(&mut **tx)
+            .await
+            .map_err(db)?;
+    }
+    Ok(())
+}
+
 impl PostgresStore {
     /// One-time compatibility read of ONLY the original Login identity/reference.
     /// The caller supplies its server-verified Login id and server-fixed tenant.
@@ -67,24 +106,7 @@ impl PostgresStore {
         if customer.trim().is_empty() {
             return Err(StorageError::Validation("legacy customer required".into()));
         }
-        // Serialize competing imports by BOTH immutable identities; sort the
-        // actual lock keys so inverse user/customer requests cannot deadlock.
-        let user_key = serde_json::json!(["pay-legacy-user", tenant, verified_user]).to_string();
-        let customer_key = serde_json::json!(["pay-legacy-customer", tenant, customer]).to_string();
-        let (a, b): (i64, i64) =
-            sqlx::query_as("SELECT hashtextextended($1,0),hashtextextended($2,0)")
-                .bind(user_key)
-                .bind(customer_key)
-                .fetch_one(&mut **tx)
-                .await
-                .map_err(db)?;
-        for key in [a.min(b), a.max(b)] {
-            sqlx::query("SELECT pg_advisory_xact_lock($1)")
-                .bind(key)
-                .execute(&mut **tx)
-                .await
-                .map_err(db)?;
-        }
+        lock_identities(tx, tenant, &[verified_user.into()], &[customer.into()]).await?;
         let links: Vec<(String, String)> = sqlx::query_as(
             "SELECT user_id,stripe_customer_id FROM subscription_user_customer_links WHERE tenant_id=$1 AND (user_id=$2 OR stripe_customer_id=$3) FOR UPDATE"
         ).bind(tenant).bind(verified_user).bind(customer).fetch_all(&mut **tx).await.map_err(db)?;
@@ -162,7 +184,7 @@ mod tests {
         let url = std::env::var("CEDROS_PAY_TEST_DATABASE_URL")
             .expect("allocated CEDROS_PAY_TEST_DATABASE_URL required");
         let pool = sqlx::postgres::PgPoolOptions::new()
-            .max_connections(2)
+            .max_connections(4)
             .connect(&url)
             .await
             .unwrap();
@@ -331,25 +353,171 @@ mod tests {
         let mut conflicting = sample_subscription(Some("other-user"));
         conflicting.id = "conflicting-original".into();
         conflicting.stripe_subscription_id = Some("sub_conflicting_original".into());
-        store.save_subscription(conflicting).await.unwrap();
+        assert!(matches!(
+            store.save_subscription(conflicting).await,
+            Err(StorageError::Conflict)
+        ));
         assert!(matches!(
             store
                 .get_user_subscription_linkage("tenant", &user.to_string())
                 .await
                 .unwrap(),
-            UserSubscriptionLinkage::Conflict
+            UserSubscriptionLinkage::Linked(_)
         ));
         assert!(matches!(
             store
                 .get_user_subscription_linkage("tenant", "other-user")
                 .await
                 .unwrap(),
-            UserSubscriptionLinkage::Conflict
+            UserSubscriptionLinkage::Missing
         ));
+        let mut remap = store
+            .get_subscription("tenant", "original-sub")
+            .await
+            .unwrap()
+            .unwrap();
+        remap.stripe_customer_id = Some("cus_remapped".into());
+        assert!(matches!(
+            store.save_subscription(remap).await,
+            Err(StorageError::Conflict)
+        ));
+        assert_eq!(
+            original_bytes,
+            serde_json::to_value(
+                store
+                    .get_subscription("tenant", "original-sub")
+                    .await
+                    .unwrap()
+                    .unwrap()
+            )
+            .unwrap()
+        );
+        for import_first in [true, false] {
+            assert_concurrent_identity_ordering(&pool, import_first).await;
+        }
+        let mut ordinary = store
+            .get_subscription("tenant", "original-sub")
+            .await
+            .unwrap()
+            .unwrap();
+        ordinary.status = crate::models::SubscriptionStatus::Cancelled;
+        store.save_subscription(ordinary).await.unwrap();
+        assert_eq!(
+            store
+                .get_subscription("tenant", "original-sub")
+                .await
+                .unwrap()
+                .unwrap()
+                .status,
+            crate::models::SubscriptionStatus::Cancelled
+        );
         pool.close().await;
         assert!(store
             .get_user_subscription_linkage("tenant", &user.to_string())
             .await
             .is_err());
+    }
+
+    async fn wait_for_identity_waiter(pool: &sqlx::PgPool) {
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            loop {
+                let waiting: bool = sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event='advisory')"
+                ).fetch_one(pool).await.unwrap();
+                if waiting { break; }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        }).await.expect("competing identity operation never reached its shared lock");
+    }
+
+    async fn assert_concurrent_identity_ordering(pool: &sqlx::PgPool, import_first: bool) {
+        let user = uuid::Uuid::new_v4();
+        let customer = format!("cus_{user}");
+        sqlx::query("INSERT INTO users VALUES ($1,$2)")
+            .bind(user)
+            .bind(&customer)
+            .execute(pool)
+            .await
+            .unwrap();
+        let store = PostgresStore::from_pool(pool.clone(), SchemaMapping::default());
+        let mut original = sample_subscription(None);
+        original.id = format!("original-{user}");
+        original.stripe_subscription_id = Some(format!("sub_original_{user}"));
+        original.stripe_customer_id = Some(customer.clone());
+        store.save_subscription(original.clone()).await.unwrap();
+        let before = serde_json::to_value(
+            store
+                .get_subscription("tenant", &original.id)
+                .await
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+        let mut conflicting = original.clone();
+        conflicting.id = format!("conflict-{user}");
+        conflicting.stripe_subscription_id = Some(format!("sub_conflict_{user}"));
+        conflicting.user_id = Some(uuid::Uuid::new_v4().to_string());
+        let mut first = pool.begin().await.unwrap();
+        if import_first {
+            assert_eq!(
+                PostgresStore::import_legacy_login_user_in_tx(&mut first, "tenant", user)
+                    .await
+                    .unwrap(),
+                LegacyLinkImport::Imported
+            );
+            let writer = PostgresStore::from_pool(pool.clone(), SchemaMapping::default());
+            let task = tokio::spawn(async move { writer.save_subscription(conflicting).await });
+            wait_for_identity_waiter(pool).await;
+            first.commit().await.unwrap();
+            assert!(matches!(task.await.unwrap(), Err(StorageError::Conflict)));
+            assert!(store
+                .get_subscription("tenant", &format!("conflict-{user}"))
+                .await
+                .unwrap()
+                .is_none());
+            let mut replay = pool.begin().await.unwrap();
+            assert_eq!(
+                PostgresStore::import_legacy_login_user_in_tx(&mut replay, "tenant", user)
+                    .await
+                    .unwrap(),
+                LegacyLinkImport::Unchanged
+            );
+            replay.commit().await.unwrap();
+        } else {
+            super::super::subscriptions::save_subscription_in_tx(&mut first, conflicting)
+                .await
+                .unwrap();
+            let other_pool = pool.clone();
+            let task = tokio::spawn(async move {
+                let mut tx = other_pool.begin().await.unwrap();
+                let result = PostgresStore::import_legacy_login_user_in_tx(&mut tx, "tenant", user)
+                    .await
+                    .unwrap();
+                tx.commit().await.unwrap();
+                result
+            });
+            wait_for_identity_waiter(pool).await;
+            first.commit().await.unwrap();
+            assert_eq!(task.await.unwrap(), LegacyLinkImport::Conflict);
+            let links: i64 = sqlx::query_scalar("SELECT count(*) FROM subscription_user_customer_links WHERE tenant_id='tenant' AND user_id=$1")
+                .bind(user.to_string()).fetch_one(pool).await.unwrap();
+            assert_eq!(links, 0);
+            assert!(store
+                .get_subscription("tenant", &format!("conflict-{user}"))
+                .await
+                .unwrap()
+                .is_some());
+        }
+        assert_eq!(
+            before,
+            serde_json::to_value(
+                store
+                    .get_subscription("tenant", &original.id)
+                    .await
+                    .unwrap()
+                    .unwrap()
+            )
+            .unwrap()
+        );
     }
 }

@@ -6,6 +6,77 @@ pub(super) async fn save_subscription(
     store: &PostgresStore,
     sub: Subscription,
 ) -> StorageResult<()> {
+    let mut tx = store
+        .pool
+        .inner()
+        .begin()
+        .await
+        .map_err(|e| StorageError::internal("begin subscription write", e))?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| StorageError::internal("subscription write isolation", e))?;
+    save_subscription_in_tx(&mut tx, sub).await?;
+    tx.commit()
+        .await
+        .map_err(|e| StorageError::internal("commit subscription write", e))
+}
+
+pub(super) async fn save_subscription_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    sub: Subscription,
+) -> StorageResult<()> {
+    // Serialize same-record upserts before reading its old identity. Two-int
+    // advisory keys use a separate namespace from the identity bigint locks.
+    sqlx::query("SELECT pg_advisory_xact_lock(17017,hashtext($1))")
+        .bind(serde_json::json!([sub.tenant_id, sub.id]).to_string())
+        .execute(&mut **tx)
+        .await
+        .map_err(|e| StorageError::internal("lock subscription record", e))?;
+    let previous = sqlx::query(queries::subscription::GET_BY_ID)
+        .bind(&sub.id)
+        .bind(&sub.tenant_id)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(|e| StorageError::internal("read subscription identity", e))?
+        .map(parse_subscription)
+        .transpose()?;
+    let users: Vec<String> = sub
+        .user_id
+        .iter()
+        .chain(previous.iter().filter_map(|s| s.user_id.as_ref()))
+        .cloned()
+        .collect();
+    let customers: Vec<String> = sub
+        .stripe_customer_id
+        .iter()
+        .chain(
+            previous
+                .iter()
+                .filter_map(|s| s.stripe_customer_id.as_ref()),
+        )
+        .cloned()
+        .collect();
+    super::user_subscriptions::lock_identities(tx, &sub.tenant_id, &users, &customers).await?;
+    let links: Vec<(String,String)> = sqlx::query_as(
+        "SELECT user_id,stripe_customer_id FROM subscription_user_customer_links WHERE tenant_id=$1 AND (user_id=ANY($2) OR stripe_customer_id=ANY($3))"
+    ).bind(&sub.tenant_id).bind(users).bind(customers).fetch_all(&mut **tx).await
+        .map_err(|e| StorageError::internal("read immutable subscription identity", e))?;
+    let links: Vec<_> = links
+        .into_iter()
+        .map(
+            |(user_id, stripe_customer_id)| crate::storage::LegacyCustomerLink {
+                tenant_id: sub.tenant_id.clone(),
+                user_id,
+                stripe_customer_id,
+            },
+        )
+        .collect();
+    crate::storage::user_subscriptions::validate_subscription_write(
+        &sub,
+        previous.as_ref(),
+        &links,
+    )?;
     let metadata_json = serde_json::to_value(&sub.metadata)
         .map_err(|e| StorageError::internal("serialize metadata", e))?;
 
@@ -36,7 +107,7 @@ pub(super) async fn save_subscription(
         .bind(&sub.payment_signature)
         .bind(sub.created_at)
         .bind(sub.updated_at)
-        .execute(store.pool.inner())
+        .execute(&mut **tx)
         .await
         .map_err(|e| StorageError::internal("save subscription", e))?;
 

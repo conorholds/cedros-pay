@@ -38,6 +38,27 @@ pub(super) fn validate_subject(tenant: &str, user: &str) -> StorageResult<()> {
     Ok(())
 }
 
+pub(super) fn validate_subscription_write(
+    next: &Subscription,
+    previous: Option<&Subscription>,
+    links: &[LegacyCustomerLink],
+) -> StorageResult<()> {
+    for link in links.iter().filter(|l| l.tenant_id == next.tenant_id) {
+        let belongs = |sub: &Subscription| {
+            sub.user_id.as_deref() == Some(link.user_id.as_str())
+                || (sub.stripe_customer_id.as_deref() == Some(link.stripe_customer_id.as_str())
+                    && sub.user_id.is_none())
+        };
+        let wrong_user = next.stripe_customer_id.as_deref()
+            == Some(link.stripe_customer_id.as_str())
+            && next.user_id.as_deref().is_some_and(|u| u != link.user_id);
+        if wrong_user || previous.is_some_and(|old| belongs(old) && !belongs(next)) {
+            return Err(StorageError::Conflict);
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn resolve(
     tenant: &str,
     user: &str,
