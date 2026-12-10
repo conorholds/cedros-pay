@@ -37,6 +37,9 @@ use crate::services::{ServiceError, ServiceResult};
 use crate::storage::Store;
 use crate::webhooks::Notifier;
 
+mod user_access;
+pub use user_access::UserSubscriptionAccess;
+
 const EXPIRE_OVERDUE_NOTIFY_CONCURRENCY: usize = 16;
 
 /// Update request for Stripe subscription changes

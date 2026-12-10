@@ -48,6 +48,7 @@ mod orders;
 mod payments;
 mod refunds;
 mod subscriptions;
+mod user_subscriptions;
 mod webhooks;
 
 fn is_sql_identifier_char(b: u8) -> bool {
@@ -188,6 +189,15 @@ impl PostgresStore {
 // ---------------------------------------------------------------------------
 #[async_trait]
 impl Store for PostgresStore {
+    async fn get_user_subscription_linkage(
+        &self,
+        tenant_id: &str,
+        verified_user_id: &str,
+    ) -> StorageResult<crate::storage::UserSubscriptionLinkage> {
+        self.user_subscription_linkage(tenant_id, verified_user_id)
+            .await
+    }
+
     // ─── Cart quotes ────────────────────────────────────────────────────────
     async fn store_cart_quote(&self, quote: CartQuote) -> StorageResult<()> {
         cart::store_cart_quote(self, quote).await

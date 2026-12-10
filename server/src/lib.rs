@@ -39,6 +39,7 @@ pub use payment_workers::{spawn_workers, PaymentWorkers};
 pub use server::run;
 pub use services::{
     create_messaging_service, BlockhashCache, PaywallService, StripeClient, SubscriptionService,
+    UserSubscriptionAccess,
 };
 pub use storage::Store;
 pub use webhooks::Notifier;

@@ -45,6 +45,7 @@ mod payments;
 mod refunds;
 mod shipping;
 mod subscriptions;
+mod user_subscriptions;
 mod webhooks;
 
 /// Type alias for idempotency cache entries
@@ -86,6 +87,8 @@ pub struct InMemoryStore {
     pub(super) dlq: Arc<Mutex<HashMap<String, DlqWebhook>>>,
     pub(super) idempotency: Arc<Mutex<IdempotencyCache>>,
     pub(super) subscriptions: Arc<Mutex<HashMap<String, Subscription>>>,
+    pub(super) legacy_customer_links:
+        Arc<Mutex<HashMap<(String, String), crate::storage::LegacyCustomerLink>>>,
     pub(super) credits_holds: Arc<Mutex<HashMap<String, CreditsHold>>>,
     pub(super) chat_sessions: Arc<Mutex<HashMap<String, ChatSession>>>,
     pub(super) chat_messages: Arc<Mutex<HashMap<String, ChatMessage>>>,
@@ -147,6 +150,7 @@ impl InMemoryStore {
             dlq: Arc::new(Mutex::new(HashMap::new())),
             idempotency: Arc::new(Mutex::new(HashMap::new())),
             subscriptions: Arc::new(Mutex::new(HashMap::new())),
+            legacy_customer_links: Arc::new(Mutex::new(HashMap::new())),
             credits_holds: Arc::new(Mutex::new(HashMap::new())),
             chat_sessions: Arc::new(Mutex::new(HashMap::new())),
             chat_messages: Arc::new(Mutex::new(HashMap::new())),
@@ -202,6 +206,14 @@ impl InMemoryStore {
 // ---------------------------------------------------------------------------
 #[async_trait]
 impl Store for InMemoryStore {
+    async fn get_user_subscription_linkage(
+        &self,
+        tenant_id: &str,
+        verified_user_id: &str,
+    ) -> StorageResult<crate::storage::UserSubscriptionLinkage> {
+        self.user_subscription_linkage(tenant_id, verified_user_id)
+    }
+
     // ─── Cart quotes ────────────────────────────────────────────────────────
     async fn store_cart_quote(&self, quote: CartQuote) -> StorageResult<()> {
         cart::store_cart_quote(self, quote).await

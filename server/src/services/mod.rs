@@ -122,7 +122,9 @@ pub use messaging::{create_messaging_service, MessagingService};
 pub use paywall::{PaywallService, RefundQuoteResponse};
 pub use stripe::StripeClient;
 pub use stripe_webhooks::{StripeEventType, StripeWebhookProcessor};
-pub use subscriptions::{ChangeSubscriptionResult, StripeSubscriptionUpdate, SubscriptionService};
+pub use subscriptions::{
+    ChangeSubscriptionResult, StripeSubscriptionUpdate, SubscriptionService, UserSubscriptionAccess,
+};
 
 pub use asset_fulfillment::AssetFulfillmentService;
 pub use compliance_checker::ComplianceChecker;
