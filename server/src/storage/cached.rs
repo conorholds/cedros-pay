@@ -119,6 +119,17 @@ pub struct CachedStoreStats {
 
 #[async_trait]
 impl<S: Store + 'static> Store for CachedStore<S> {
+    async fn get_user_subscription_linkage(
+        &self,
+        tenant_id: &str,
+        verified_user_id: &str,
+    ) -> StorageResult<crate::storage::UserSubscriptionLinkage> {
+        // Identity/conflicts and current access must not use a stale cache.
+        self.inner
+            .get_user_subscription_linkage(tenant_id, verified_user_id)
+            .await
+    }
+
     // ─────────────────────────────────────────────────────────────────────────
     // Cart quotes - cached with tenant isolation
     // ─────────────────────────────────────────────────────────────────────────

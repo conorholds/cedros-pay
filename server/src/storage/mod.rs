@@ -20,6 +20,11 @@ use crate::models::{
 pub mod cached;
 pub mod memory;
 pub mod postgres;
+mod user_subscriptions;
+
+#[cfg(test)]
+pub(crate) use user_subscriptions::sample_subscription;
+pub use user_subscriptions::{LegacyCustomerLink, LegacyLinkImport, UserSubscriptionLinkage};
 
 pub use cached::{CacheConfig, CachedStore, CachedStoreStats};
 pub use memory::InMemoryStore;
@@ -278,6 +283,18 @@ pub struct AdminStats {
 /// Per spec (08-storage.md): All query methods include tenant_id for multi-tenant isolation
 #[async_trait]
 pub trait Store: Send + Sync {
+    /// Resolve a caller-verified canonical user, never an email/wallet inference.
+    /// Existing external implementations fail explicitly until they support it.
+    async fn get_user_subscription_linkage(
+        &self,
+        _tenant_id: &str,
+        _verified_user_id: &str,
+    ) -> StorageResult<UserSubscriptionLinkage> {
+        Err(StorageError::Validation(
+            "canonical-user subscription lookup unsupported by this store".into(),
+        ))
+    }
+
     // ─────────────────────────────────────────────────────────────────────────
     // Cart quotes
     // Per spec (08-storage.md): All queries must filter by tenant_id

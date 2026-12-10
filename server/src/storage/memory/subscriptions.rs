@@ -5,7 +5,15 @@ pub(super) async fn save_subscription(
     sub: Subscription,
 ) -> StorageResult<()> {
     let key = tenant_key(&sub.tenant_id, &sub.id);
-    store.subscriptions.lock().insert(key, sub);
+    // Same lock order as immutable import: links, then subscription originals.
+    let links = store.legacy_customer_links.lock();
+    let mut subscriptions = store.subscriptions.lock();
+    crate::storage::user_subscriptions::validate_subscription_write(
+        &sub,
+        subscriptions.get(&key),
+        &links.values().cloned().collect::<Vec<_>>(),
+    )?;
+    subscriptions.insert(key, sub);
     Ok(())
 }
 
