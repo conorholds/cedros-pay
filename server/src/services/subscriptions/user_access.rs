@@ -124,6 +124,22 @@ mod tests {
             .unwrap();
         ordinary_update.status = crate::models::SubscriptionStatus::Cancelled;
         store.save_subscription(ordinary_update).await.unwrap();
+        // Cancellation preserves already-paid access through the period end.
+        assert!(matches!(
+            service
+                .has_access_by_user_id("tenant", "user", "product")
+                .await
+                .unwrap(),
+            UserSubscriptionAccess::Granted(_)
+        ));
+        store
+            .update_subscription_status(
+                "tenant",
+                "original-sub",
+                crate::models::SubscriptionStatus::Expired,
+            )
+            .await
+            .unwrap();
         assert!(matches!(
             service
                 .has_access_by_user_id("tenant", "user", "product")
@@ -288,6 +304,21 @@ mod tests {
                 "tenant",
                 "original-sub",
                 crate::models::SubscriptionStatus::Cancelled,
+            )
+            .await
+            .unwrap();
+        assert!(matches!(
+            service
+                .has_access_by_user_id("tenant", "user", "product")
+                .await
+                .unwrap(),
+            UserSubscriptionAccess::Granted(_)
+        ));
+        inner
+            .update_subscription_status(
+                "tenant",
+                "original-sub",
+                crate::models::SubscriptionStatus::Expired,
             )
             .await
             .unwrap();
