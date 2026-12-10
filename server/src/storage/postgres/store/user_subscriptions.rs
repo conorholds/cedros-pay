@@ -330,6 +330,7 @@ mod tests {
         .is_err());
         let mut conflicting = sample_subscription(Some("other-user"));
         conflicting.id = "conflicting-original".into();
+        conflicting.stripe_subscription_id = Some("sub_conflicting_original".into());
         store.save_subscription(conflicting).await.unwrap();
         assert!(matches!(
             store
